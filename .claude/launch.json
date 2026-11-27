@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "proto",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": ["-m", "http.server", "8765", "--directory", "/private/tmp/claude-501/-Users-jungin-Documents-dev-temppj/b0c02f86-4f42-4751-ad05-ee3ff71b0fa1/scratchpad/proto"],
+      "port": 8765
+    }
+  ]
+}
