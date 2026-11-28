@@ -270,11 +270,14 @@ fn recolor_enemies(
     mut enemies: Query<(&Velocity, &mut MeshMaterial2d<ColorMaterial>), With<Enemy>>,
 ) {
     for (velocity, mut material) in &mut enemies {
-        material.0 = if velocity.0.length() > run.mods.kill_speed {
-            assets.enemy_fast.clone()
+        let wanted = if velocity.0.length() > run.mods.kill_speed {
+            &assets.enemy_fast
         } else {
-            assets.enemy.clone()
+            &assets.enemy
         };
+        if material.0 != *wanted {
+            material.0 = wanted.clone();
+        }
     }
 }
 
@@ -428,13 +431,13 @@ fn refresh_hud(
 
 fn hint_text(run: &Run, alive: usize) -> &'static str {
     if run.wave == 1 && run.kills == 0 {
-        "두 무리 사이에 커서를 두고 누르고 있어 보세요. 세게 부딪히는 파편끼리 죽습니다."
+        "Hold the mouse between two groups. Enemies that collide hard kill each other."
     } else if run.wave == 1 {
-        "당겨서 모은 뒤 떼면 밀쳐냅니다. 코어에서 먼 쪽으로 던지세요."
+        "Gather them, then let go to slam. Throw them away from the core."
     } else if run.wave == 2 && run.wave_kills == 0 {
-        "커서 주변의 원 안에 있는 파편만 끌려옵니다. 코어 건너편에서 당기지 마세요."
+        "Only enemies inside the circle are pulled. Never pull across the core."
     } else if run.wave <= 3 && (1..=2).contains(&alive) && run.plan.exhausted() {
-        "혼자 남은 파편은 당겼다가 화면 가장자리로 세게 던지면 죽습니다."
+        "A lone enemy dies if you slam it hard into the edge of the screen."
     } else {
         ""
     }
