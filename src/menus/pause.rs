@@ -18,13 +18,13 @@ fn spawn_pause_menu() -> impl Scene {
         GlobalZIndex(2)
         DespawnOnExit<Menu>(Menu::Pause)
         Children [
-            @widget::header("Game paused")
+            @widget::header("일시 정지")
             --
-            @widget::button("Continue", close_menu)
+            @widget::button("계속하기", close_menu)
             --
-            @widget::button("Settings", open_settings_menu)
+            @widget::button("설정", open_settings_menu)
             --
-            @widget::button("Quit to title", quit_to_title)
+            @widget::button("타이틀로", quit_to_title)
         ]
     }
 }

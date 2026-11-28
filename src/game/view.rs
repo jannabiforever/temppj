@@ -153,7 +153,7 @@ fn spawn_hint() -> impl Scene {
 }
 
 fn spawn_pick_overlay(mut commands: Commands, run: Res<Run>) {
-    let title = format!("Wave {} cleared", run.wave);
+    let title = format!("{}웨이브 클리어", run.wave);
     let choices = run
         .offered
         .iter()
@@ -183,7 +183,7 @@ fn spawn_pick_overlay(mut commands: Commands, run: Res<Run>) {
         Children [
             @widget::header(title)
             --
-            @widget::label("Core +1. Pick one (1 / 2 / 3)")
+            @widget::label("코어 +1. 하나를 고르세요 (1 / 2 / 3)")
             --
             { choices }
         ]
@@ -192,20 +192,20 @@ fn spawn_pick_overlay(mut commands: Commands, run: Res<Run>) {
 
 fn spawn_result_overlay(mut commands: Commands, run: Res<Run>) {
     let summary = format!(
-        "Wave {}   Score {}   Kills {}   {:.0}s",
+        "{}웨이브   점수 {}   처치 {}   {:.0}초",
         run.wave, run.score, run.kills, run.elapsed
     );
     commands.spawn_scene(bsn! {
         @widget::ui_root("Result Overlay")
         DespawnOnExit<RunPhase>(RunPhase::Over)
         Children [
-            @widget::header("Core destroyed")
+            @widget::header("코어 파괴됨")
             --
             @widget::label(summary)
             --
-            @widget::button("Retry", retry)
+            @widget::button("다시 하기", retry)
             --
-            @widget::button("Quit to title", quit_to_title)
+            @widget::button("타이틀로", quit_to_title)
         ]
     });
 }
@@ -411,7 +411,7 @@ fn refresh_hud(
 ) {
     let alive = enemies.iter().count();
     hud.0 = format!(
-        "Wave {}   Score {}   Combo x{}   Core {}/{}\nEnemies {} (+{} waiting)   {:.0}s",
+        "{}웨이브   점수 {}   콤보 x{}   코어 {}/{}\n파편 {} (대기 +{})   {:.0}초",
         run.wave,
         run.score,
         run.combo,
@@ -431,13 +431,13 @@ fn refresh_hud(
 
 fn hint_text(run: &Run, alive: usize) -> &'static str {
     if run.wave == 1 && run.kills == 0 {
-        "Hold the mouse between two groups. Enemies that collide hard kill each other."
+        "두 무리 사이에 커서를 두고 누르고 있어 보세요. 세게 부딪히는 파편끼리 죽습니다."
     } else if run.wave == 1 {
-        "Gather them, then let go to slam. Throw them away from the core."
+        "당겨서 모은 뒤 떼면 밀쳐냅니다. 코어에서 먼 쪽으로 던지세요."
     } else if run.wave == 2 && run.wave_kills == 0 {
-        "Only enemies inside the circle are pulled. Never pull across the core."
+        "커서 주변의 원 안에 있는 파편만 끌려옵니다. 코어 건너편에서 당기지 마세요."
     } else if run.wave <= 3 && (1..=2).contains(&alive) && run.plan.exhausted() {
-        "A lone enemy dies if you slam it hard into the edge of the screen."
+        "혼자 남은 파편은 당겼다가 화면 가장자리로 세게 던지면 죽습니다."
     } else {
         ""
     }

@@ -19,7 +19,7 @@ fn spawn_loading_screen(mut commands: Commands) {
         @widget::ui_root("Loading Screen")
         DespawnOnExit<Screen>(Screen::Loading)
         Children [
-            @widget::label("Loading...")
+            @widget::label("불러오는 중...")
         ]
     });
 }

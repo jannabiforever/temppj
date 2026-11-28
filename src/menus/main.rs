@@ -14,13 +14,13 @@ fn spawn_main_menu() -> impl Scene {
         GlobalZIndex(2)
         DespawnOnExit<Menu>(Menu::Main)
         Children [
-            @widget::button("Play", enter_loading_or_gameplay_screen)
+            @widget::button("시작", enter_loading_or_gameplay_screen)
             --
-            @widget::button("Settings", open_settings_menu)
+            @widget::button("설정", open_settings_menu)
             --
-            @widget::button("Credits", open_credits_menu)
+            @widget::button("만든 사람들", open_credits_menu)
             --
-            { #[cfg(not(target_family = "wasm"))] bsn! { @widget::button("Exit", exit_app) } }
+            { #[cfg(not(target_family = "wasm"))] bsn! { @widget::button("종료", exit_app) } }
         ]
     }
 }

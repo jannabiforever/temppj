@@ -25,11 +25,11 @@ fn spawn_settings_menu() -> impl Scene {
         GlobalZIndex(2)
         DespawnOnExit<Menu>(Menu::Settings)
         Children [
-            @widget::header("Settings")
+            @widget::header("설정")
             --
             @settings_grid()
             --
-            @widget::button("Back", go_back_on_click)
+            @widget::button("뒤로", go_back_on_click)
         ]
     }
 }
@@ -46,7 +46,7 @@ fn settings_grid() -> impl Scene {
             grid_template_columns: cols,
         }
         Children [
-            @widget::label("Master Volume")
+            @widget::label("전체 음량")
             Node {
                 justify_self: JustifySelf::End,
             }

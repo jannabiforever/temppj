@@ -233,36 +233,36 @@ pub struct ModDef {
 
 pub static MODS: [ModDef; 6] = [
     ModDef {
-        name: "Wider pull",
-        desc: "Pull radius +60",
+        name: "넓은 인력",
+        desc: "인력 반경 +60",
         apply: |mods, _| mods.radius += 60.0,
     },
     ModDef {
-        name: "Stronger pull",
-        desc: "Pull force +25%",
+        name: "강한 인력",
+        desc: "인력 세기 +25%",
         apply: |mods, _| mods.pull *= 1.25,
     },
     ModDef {
-        name: "Bigger slam",
-        desc: "Slam force +40%",
+        name: "강한 밀쳐내기",
+        desc: "밀쳐내기 세기 +40%",
         apply: |mods, _| mods.slam *= 1.4,
     },
     ModDef {
-        name: "Hardened core",
-        desc: "Core health +3, max +3",
+        name: "단단한 코어",
+        desc: "코어 체력 +3, 최대치 +3",
         apply: |mods, health| {
             mods.core_max += 3;
             health.0 += 3;
         },
     },
     ModDef {
-        name: "Slow drift",
-        desc: "Enemies reach the core 25% slower",
+        name: "느린 표류",
+        desc: "파편이 코어에 25% 느리게 도달",
         apply: |mods, _| mods.drift *= 0.75,
     },
     ModDef {
-        name: "Brittle enemies",
-        desc: "Kill speed -30",
+        name: "무른 파편",
+        desc: "처치 기준 속도 -30",
         apply: |mods, _| mods.kill_speed = (mods.kill_speed - 30.0).max(90.0),
     },
 ];

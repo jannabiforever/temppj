@@ -21,23 +21,23 @@ fn spawn_credits_menu() -> impl Scene {
         GlobalZIndex(2)
         DespawnOnExit<Menu>(Menu::Credits)
         Children [
-            @widget::header("Created by")
+            @widget::header("제작")
             --
             @created_by()
             --
-            @widget::header("Assets")
+            @widget::header("에셋")
             --
             @assets()
             --
-            @widget::button("Back", go_back_on_click)
+            @widget::button("뒤로", go_back_on_click)
         ]
     }
 }
 
 fn created_by() -> impl Scene {
     grid(vec![
-        ["Joe Shmoe", "Implemented alligator wrestling AI"],
-        ["Jane Doe", "Made the music for the alien invasion"],
+        ["Joe Shmoe", "악어 레슬링 AI 구현"],
+        ["Jane Doe", "외계인 침공 음악 제작"],
     ])
 }
 
