@@ -14,3 +14,10 @@ pub const BUTTON_BACKGROUND: Color = Color::srgb(0.275, 0.400, 0.750);
 pub const BUTTON_HOVERED_BACKGROUND: Color = Color::srgb(0.384, 0.600, 0.820);
 /// #3d4999
 pub const BUTTON_PRESSED_BACKGROUND: Color = Color::srgb(0.239, 0.286, 0.600);
+
+/// #c58bff
+pub const ENEMY_FILL: Color = Color::srgb(0.773, 0.545, 1.000);
+/// #ffd166
+pub const CORE_FILL: Color = Color::srgb(1.000, 0.820, 0.400);
+/// #7fd1ff
+pub const HOLE_RING: Color = Color::srgb(0.498, 0.820, 1.000);
