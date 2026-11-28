@@ -9,13 +9,16 @@ use crate::{PausableSystems, screens::Screen};
 
 pub const ARENA: Vec2 = vec2(1280.0, 720.0);
 pub const CORE_RADIUS: f32 = 22.0;
-pub const ENEMY_RADIUS: f32 = 11.0;
 const CORE_HEALTH: u8 = 10;
 const SPAWN_MARGIN: f32 = 24.0;
 const SPAWN_INSET: f32 = 80.0;
 const GROUP_SPREAD: f32 = 34.0;
 const FIRST_GROUP_SECS: f32 = 1.0;
 const GROUP_GAP_SECS: Range<f32> = 2.2..3.8;
+const GAP_SHRINK_PER_WAVE: f32 = 0.06;
+const MIN_GAP_SCALE: f32 = 0.45;
+const TOGETHER_FROM_WAVE: u32 = 4;
+const TOGETHER_CHANCE: f64 = 0.35;
 const OPPOSITE_SIDE_CHANCE: f64 = 0.7;
 const RUSH_AFTER_SECS: f32 = 20.0;
 const RUSH_FACTOR: f32 = 3.0;
@@ -25,6 +28,8 @@ const DRIFT_ACCEL: f32 = 70.0;
 const HOLE_RADIUS: f32 = 240.0;
 const HOLE_PULL: f32 = 90000.0;
 const HOLE_SOFTENING: f32 = 60.0;
+const REPEL_ACCEL: f32 = 26000.0;
+const REPEL_SOFTENING: f32 = 30.0;
 const DRAG_HELD: f32 = 0.25;
 const DRAG_RELEASED: f32 = 0.9;
 const MAX_SPEED: f32 = 900.0;
@@ -33,6 +38,7 @@ const SLAM_IMPULSE: f32 = 520.0;
 const SLAM_FULL_SECS: f32 = 0.8;
 const SLAM_MIN_STRENGTH: f32 = 0.35;
 const SLAM_KILL_SECS: f32 = 0.8;
+const BLAST_CORE_DAMAGE: u8 = 2;
 const COMBO_SECS: f32 = 0.7;
 const KILL_SCORE: u32 = 10;
 const CLEAR_SECS: f32 = 0.8;
@@ -121,11 +127,18 @@ pub struct Run {
     pub offered: Vec<&'static ModDef>,
 }
 
-/// When and where each group of the current wave enters.
+impl Run {
+    /// Clearing an even-numbered wave gives back one core health.
+    pub fn clear_heals(&self) -> bool {
+        self.wave.is_multiple_of(2)
+    }
+}
+
+/// When, where and what each group of the current wave enters.
 pub struct WavePlan {
     groups: Vec<Group>,
     next: usize,
-    started_at: f32,
+    pub started_at: f32,
     last_spawn_at: f32,
 }
 
@@ -134,6 +147,7 @@ struct Group {
     at: f32,
     n: u32,
     side: Side,
+    kind: Kind,
 }
 
 #[derive(Clone, Copy)]
@@ -168,6 +182,11 @@ impl Side {
 
 impl WavePlan {
     fn new(wave: u32, now: f32, rng: &mut impl Rng) -> Self {
+        let kinds: Vec<Kind> = Kind::ALL
+            .into_iter()
+            .filter(|kind| kind.def().from_wave <= wave)
+            .collect();
+        let gap_scale = (1.0 - GAP_SHRINK_PER_WAVE * (wave - 1) as f32).max(MIN_GAP_SCALE);
         let mut left = 4 + 3 * (wave - 1);
         let mut side = Side::ALL[rng.random_range(0..4)];
         let mut at = FIRST_GROUP_SECS;
@@ -178,12 +197,18 @@ impl WavePlan {
             } else {
                 rng.random_range(2..=4)
             });
-            groups.push(Group { at, n, side });
+            let kind = *kinds
+                .choose_weighted(rng, |kind| kind.def().weight)
+                .expect("normals can always appear");
+            groups.push(Group { at, n, side, kind });
             left -= n;
             // Wave 1 turns to the adjacent side so "between the groups" is a corner, not the core.
             let opposite = wave > 1 && rng.random_bool(OPPOSITE_SIDE_CHANCE);
             side = side.turned(if opposite { 2 } else { 1 });
-            at += rng.random_range(GROUP_GAP_SECS);
+            let together = wave >= TOGETHER_FROM_WAVE && rng.random_bool(TOGETHER_CHANCE);
+            if !together {
+                at += rng.random_range(GROUP_GAP_SECS) * gap_scale;
+            }
         }
         Self {
             groups,
@@ -272,9 +297,25 @@ pub static MODS: [ModDef; 6] = [
 pub struct Feedback(pub Vec<FeedbackEvent>);
 
 pub enum FeedbackEvent {
-    Kill { pos: Vec2, score: u32, combo: u32 },
-    CoreHit,
-    Slam { pos: Vec2, radius: f32 },
+    /// `tag` names what killed when it was not a collision: "벽" or "폭발".
+    Kill {
+        pos: Vec2,
+        score: u32,
+        combo: u32,
+        tag: &'static str,
+    },
+    CoreHit {
+        amount: u8,
+        blast: bool,
+    },
+    Blast {
+        pos: Vec2,
+        radius: f32,
+    },
+    Slam {
+        pos: Vec2,
+        radius: f32,
+    },
 }
 
 #[derive(Component)]
@@ -286,6 +327,156 @@ pub struct Health(pub u8);
 #[derive(Component)]
 pub struct Enemy;
 
+/// What an enemy is. Everything that differs between kinds lives in its [`KindDef`].
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Normal,
+    Dart,
+    Boulder,
+    Bomb,
+    Shield,
+    Repulsor,
+}
+
+impl Kind {
+    /// In declaration order, so a kind's position here is `kind as usize`.
+    pub const ALL: [Kind; 6] = [
+        Kind::Normal,
+        Kind::Dart,
+        Kind::Boulder,
+        Kind::Bomb,
+        Kind::Shield,
+        Kind::Repulsor,
+    ];
+
+    pub fn def(self) -> &'static KindDef {
+        &KINDS[self as usize]
+    }
+
+    /// The kind that first appears in `wave`. Normals are there from the start, so never them.
+    pub fn introduced_in(wave: u32) -> Option<Kind> {
+        Self::ALL
+            .into_iter()
+            .find(|kind| *kind != Kind::Normal && kind.def().from_wave == wave)
+    }
+}
+
+pub struct KindDef {
+    pub name: &'static str,
+    pub from_wave: u32,
+    pub radius: f32,
+    /// Divides every acceleration and the slam impulse.
+    pub mass: f32,
+    pub hp: u8,
+    /// Relative chance to make up a group once `from_wave` is reached.
+    pub weight: u32,
+    /// Multiplies the kill score.
+    pub worth: u32,
+    /// Multiplies the drift toward the core.
+    pub drift: f32,
+    /// Speed it enters with, aimed at the core.
+    pub launch: f32,
+    pub core_damage: u8,
+    pub blast: Option<Blast>,
+    /// Multiplies the speed a collision needs to hurt either enemy of the pair.
+    pub kill_mul: f32,
+    pub wall_immune: bool,
+    /// Radius within which it pushes other enemies away.
+    pub repel: Option<f32>,
+    /// Shown at the start of `from_wave`.
+    pub hint: &'static str,
+}
+
+/// What a bomb does when it dies.
+#[derive(Clone, Copy)]
+pub struct Blast {
+    /// Every enemy within this distance plus its own radius takes one damage.
+    pub radius: f32,
+    /// The core takes damage when the bomb dies this close to it.
+    pub core_radius: f32,
+}
+
+const NORMAL: KindDef = KindDef {
+    name: "파편",
+    from_wave: 1,
+    radius: 11.0,
+    mass: 1.0,
+    hp: 1,
+    weight: 10,
+    worth: 1,
+    drift: 1.0,
+    launch: 0.0,
+    core_damage: 1,
+    blast: None,
+    kill_mul: 1.0,
+    wall_immune: false,
+    repel: None,
+    hint: "",
+};
+
+/// Indexed by [`Kind`].
+static KINDS: [KindDef; 6] = [
+    NORMAL,
+    KindDef {
+        name: "돌진체",
+        from_wave: 3,
+        radius: 8.0,
+        mass: 0.8,
+        weight: 4,
+        worth: 2,
+        drift: 2.5,
+        launch: 240.0,
+        hint: "주황 돌진체는 곧장 코어로 옵니다. 먼저 잡으세요.",
+        ..NORMAL
+    },
+    KindDef {
+        name: "바위",
+        from_wave: 5,
+        radius: 18.0,
+        mass: 6.0,
+        hp: 3,
+        weight: 2,
+        worth: 3,
+        core_damage: 3,
+        hint: "회색 바위는 거의 안 끌려오고 부딪히는 걸 죽입니다. 모루로 쓰세요. 세 번 맞으면 깨집니다. 코어에 닿으면 -3.",
+        ..NORMAL
+    },
+    KindDef {
+        name: "폭탄",
+        from_wave: 7,
+        radius: 12.0,
+        weight: 3,
+        worth: 2,
+        blast: Some(Blast {
+            radius: 90.0,
+            core_radius: 130.0,
+        }),
+        hint: "빨간 폭탄은 죽을 때 주변을 같이 터뜨립니다. 코어 근처에서 터지면 코어 -2.",
+        ..NORMAL
+    },
+    KindDef {
+        name: "보호막",
+        from_wave: 9,
+        radius: 12.0,
+        mass: 1.2,
+        weight: 3,
+        worth: 2,
+        kill_mul: 1.6,
+        wall_immune: true,
+        hint: "파란 보호막은 훨씬 세게 부딪혀야 죽고 벽에는 안 죽습니다.",
+        ..NORMAL
+    },
+    KindDef {
+        name: "반발체",
+        from_wave: 11,
+        weight: 2,
+        worth: 2,
+        repel: Some(120.0),
+        hint: "초록 반발체는 주변 파편을 밀어내 못 뭉치게 합니다. 먼저 치우세요.",
+        ..NORMAL
+    },
+];
+
 #[derive(Component)]
 pub struct Velocity(pub Vec2);
 
@@ -293,12 +484,14 @@ pub struct Velocity(pub Vec2);
 #[derive(Component)]
 struct Slammed(f32);
 
-#[derive(Component)]
+/// Inserted when an enemy's health runs out, or when it touches the core.
+#[derive(Component, Clone, Copy)]
 enum Doomed {
-    /// Carries the other enemy of the pair, so the pair is reported once.
+    /// Carries the other enemy of the pair, so a pair that dies together is reported once.
     Collision(Entity),
     Wall,
     CoreHit,
+    Blast,
 }
 
 fn start_run(
@@ -356,9 +549,14 @@ fn tick_run(time: Res<Time<Fixed>>, mut run: ResMut<Run>) {
     }
 }
 
-fn spawn_wave_groups(mut commands: Commands, mut run: ResMut<Run>) {
+fn spawn_wave_groups(
+    mut commands: Commands,
+    mut run: ResMut<Run>,
+    core: Single<&Transform, With<Core>>,
+) {
     let mut rng = rand::rng();
     let now = run.elapsed;
+    let core_pos = core.translation.xy();
     let plan = &mut run.plan;
     while let Some(group) = plan
         .groups
@@ -367,21 +565,30 @@ fn spawn_wave_groups(mut commands: Commands, mut run: ResMut<Run>) {
         .filter(|group| now - plan.started_at >= group.at)
     {
         let center = group.side.edge_point(&mut rng);
+        let launch = group.kind.def().launch;
         for _ in 0..group.n {
-            let offset = vec2(
-                rng.random_range(-GROUP_SPREAD..GROUP_SPREAD),
-                rng.random_range(-GROUP_SPREAD..GROUP_SPREAD),
-            );
-            commands.spawn((
-                Enemy,
-                Velocity(Vec2::ZERO),
-                Transform::from_translation((center + offset).extend(0.0)),
-                DespawnOnExit(Screen::Gameplay),
-            ));
+            let pos = center
+                + vec2(
+                    rng.random_range(-GROUP_SPREAD..GROUP_SPREAD),
+                    rng.random_range(-GROUP_SPREAD..GROUP_SPREAD),
+                );
+            let velocity = (core_pos - pos).normalize_or_zero() * launch;
+            commands.spawn(enemy(group.kind, pos, velocity));
         }
         plan.next += 1;
         plan.last_spawn_at = now;
     }
+}
+
+fn enemy(kind: Kind, pos: Vec2, velocity: Vec2) -> impl Bundle {
+    (
+        Enemy,
+        kind,
+        Health(kind.def().hp),
+        Velocity(velocity),
+        Transform::from_translation(pos.extend(0.0)),
+        DespawnOnExit(Screen::Gameplay),
+    )
 }
 
 fn apply_slam(
@@ -389,17 +596,18 @@ fn apply_slam(
     mut hole: ResMut<BlackHole>,
     run: Res<Run>,
     mut feedback: ResMut<Feedback>,
-    mut enemies: Query<(Entity, &Transform, &mut Velocity), With<Enemy>>,
+    mut enemies: Query<(Entity, &Kind, &Transform, &mut Velocity), With<Enemy>>,
 ) {
     let Some(strength) = hole.slam.take() else {
         return;
     };
     let radius = run.mods.radius;
-    for (entity, transform, mut velocity) in &mut enemies {
+    for (entity, kind, transform, mut velocity) in &mut enemies {
         let away = transform.translation.xy() - hole.pos;
         let dist = away.length();
         if dist < radius {
-            let impulse = SLAM_IMPULSE * run.mods.slam * strength * (1.0 - dist / radius * 0.5);
+            let impulse = SLAM_IMPULSE * run.mods.slam * strength * (1.0 - dist / radius * 0.5)
+                / kind.def().mass;
             velocity.0 += away.normalize_or_zero() * impulse;
             commands.entity(entity).insert(Slammed(run.elapsed));
         }
@@ -415,7 +623,7 @@ fn apply_forces(
     hole: Res<BlackHole>,
     run: Res<Run>,
     core: Single<&Transform, With<Core>>,
-    mut enemies: Query<(&Transform, &mut Velocity), With<Enemy>>,
+    mut enemies: Query<(&Kind, &Transform, &mut Velocity), With<Enemy>>,
 ) {
     let dt = time.delta_secs();
     let core_pos = core.translation.xy();
@@ -426,17 +634,35 @@ fn apply_forces(
     } else {
         1.0
     };
-    for (transform, mut velocity) in &mut enemies {
+    let repulsors: Vec<(Vec2, f32)> = enemies
+        .iter()
+        .filter_map(|(kind, transform, _)| {
+            kind.def()
+                .repel
+                .map(|radius| (transform.translation.xy(), radius))
+        })
+        .collect();
+    for (kind, transform, mut velocity) in &mut enemies {
+        let def = kind.def();
         let pos = transform.translation.xy();
-        let mut accel = (core_pos - pos).normalize_or_zero() * DRIFT_ACCEL * mods.drift * rush;
+        let mut accel =
+            (core_pos - pos).normalize_or_zero() * DRIFT_ACCEL * mods.drift * rush * def.drift;
         let grabbed = hole.grabs(pos, mods.radius);
         if grabbed {
             let to_hole = hole.pos - pos;
             accel += to_hole.normalize_or_zero() * HOLE_PULL * mods.pull
                 / (to_hole.length() + HOLE_SOFTENING);
         }
+        // A repulsor is at zero distance from itself, which pushes it nowhere.
+        for &(source, radius) in &repulsors {
+            let away = pos - source;
+            let dist = away.length();
+            if dist < radius {
+                accel += away.normalize_or_zero() * REPEL_ACCEL / (dist + REPEL_SOFTENING);
+            }
+        }
         let drag = if grabbed { DRAG_HELD } else { DRAG_RELEASED };
-        let v = velocity.0 + accel * dt;
+        let v = velocity.0 + accel / def.mass * dt;
         velocity.0 = (v - v * drag * dt).clamp_length_max(MAX_SPEED);
     }
 }
@@ -450,59 +676,76 @@ fn integrate(time: Res<Time<Fixed>>, mut bodies: Query<(&mut Transform, &Velocit
 fn bounce_walls(
     mut commands: Commands,
     run: Res<Run>,
-    mut enemies: Query<(Entity, &mut Transform, &mut Velocity, Option<&Slammed>), With<Enemy>>,
+    mut enemies: Query<
+        (
+            Entity,
+            &Kind,
+            &mut Health,
+            &mut Transform,
+            &mut Velocity,
+            Option<&Slammed>,
+        ),
+        With<Enemy>,
+    >,
 ) {
     let bound = ARENA / 2.0 + WALL_MARGIN;
-    for (entity, mut transform, mut velocity, slammed) in &mut enemies {
+    for (entity, kind, mut health, mut transform, mut velocity, slammed) in &mut enemies {
         let pos = transform.translation.xy();
         let beyond = pos.abs().cmpgt(bound);
         if !beyond.any() {
             continue;
         }
         let into = Vec2::select(beyond, velocity.0 * pos.signum(), Vec2::ZERO).max_element();
-        // Only a thrown enemy dies on the wall; pulling one into the edge is not a kill.
+        // Only a thrown enemy is hurt by the wall; pulling one into the edge is not a hit.
         let thrown = slammed.is_some_and(|slammed| run.elapsed - slammed.0 < SLAM_KILL_SECS);
-        if into > run.mods.kill_speed && thrown {
-            commands.entity(entity).insert(Doomed::Wall);
-        } else {
-            let inward = -pos.signum() * velocity.0.abs() * WALL_BOUNCE;
-            velocity.0 = Vec2::select(beyond, inward, velocity.0);
-            transform.translation = pos.clamp(-bound, bound).extend(transform.translation.z);
+        if into > run.mods.kill_speed && thrown && !kind.def().wall_immune {
+            hit(&mut commands, entity, &mut health, Doomed::Wall);
         }
+        let inward = -pos.signum() * velocity.0.abs() * WALL_BOUNCE;
+        velocity.0 = Vec2::select(beyond, inward, velocity.0);
+        transform.translation = pos.clamp(-bound, bound).extend(transform.translation.z);
+    }
+}
+
+/// Takes one health from an enemy and dooms it once none is left.
+fn hit(commands: &mut Commands, entity: Entity, health: &mut Health, doom: Doomed) {
+    health.0 = health.0.saturating_sub(1);
+    if health.0 == 0 {
+        commands.entity(entity).insert(doom);
     }
 }
 
 fn collide_enemies(
     mut commands: Commands,
     run: Res<Run>,
-    mut enemies: Query<(Entity, &mut Transform, &Velocity), (With<Enemy>, Without<Doomed>)>,
+    mut enemies: Query<
+        (Entity, &Kind, &mut Health, &mut Transform, &Velocity),
+        (With<Enemy>, Without<Doomed>),
+    >,
 ) {
-    let contact = 2.0 * ENEMY_RADIUS;
     let mut bodies: Vec<_> = enemies.iter_mut().collect();
-    let mut dead = vec![false; bodies.len()];
     for i in 0..bodies.len() {
         for j in i + 1..bodies.len() {
-            if dead[i] || dead[j] {
-                continue;
-            }
-            let offset = bodies[i].1.translation.xy() - bodies[j].1.translation.xy();
+            let [
+                (a, a_kind, a_health, a_transform, a_velocity),
+                (b, b_kind, b_health, b_transform, b_velocity),
+            ] = bodies.get_disjoint_mut([i, j]).expect("i < j");
+            let (a_def, b_def) = (a_kind.def(), b_kind.def());
+            let offset = a_transform.translation.xy() - b_transform.translation.xy();
             let dist = offset.length();
-            if dist >= contact {
+            let contact = a_def.radius + b_def.radius;
+            if a_health.0 == 0 || b_health.0 == 0 || dist >= contact {
                 continue;
             }
-            if (bodies[i].2.0 - bodies[j].2.0).length() > run.mods.kill_speed {
-                dead[i] = true;
-                dead[j] = true;
-                commands
-                    .entity(bodies[i].0)
-                    .insert(Doomed::Collision(bodies[j].0));
-                commands
-                    .entity(bodies[j].0)
-                    .insert(Doomed::Collision(bodies[i].0));
+            let kill_speed = run.mods.kill_speed * a_def.kill_mul.max(b_def.kill_mul);
+            if (a_velocity.0 - b_velocity.0).length() > kill_speed {
+                hit(&mut commands, *a, a_health, Doomed::Collision(*b));
+                hit(&mut commands, *b, b_health, Doomed::Collision(*a));
             } else {
-                let push = (offset.normalize_or_zero() * (contact - dist) / 2.0).extend(0.0);
-                bodies[i].1.translation += push;
-                bodies[j].1.translation -= push;
+                let push = offset.normalize_or_zero() * (contact - dist);
+                let a_share = b_def.mass / (a_def.mass + b_def.mass);
+                a_transform.translation += (push * a_share).extend(0.0);
+                b_transform.translation -= (push * (1.0 - a_share)).extend(0.0);
             }
         }
     }
@@ -511,11 +754,11 @@ fn collide_enemies(
 fn collide_core(
     mut commands: Commands,
     core: Single<&Transform, With<Core>>,
-    enemies: Query<(Entity, &Transform), (With<Enemy>, Without<Doomed>)>,
+    enemies: Query<(Entity, &Kind, &Transform), (With<Enemy>, Without<Doomed>)>,
 ) {
     let core_pos = core.translation.xy();
-    for (entity, transform) in &enemies {
-        if transform.translation.xy().distance(core_pos) < CORE_RADIUS + ENEMY_RADIUS {
+    for (entity, kind, transform) in &enemies {
+        if transform.translation.xy().distance(core_pos) < CORE_RADIUS + kind.def().radius {
             commands.entity(entity).insert(Doomed::CoreHit);
         }
     }
@@ -523,48 +766,112 @@ fn collide_core(
 
 fn resolve_deaths(
     mut commands: Commands,
-    doomed: Query<(Entity, &Doomed, &Transform)>,
-    mut core: Single<&mut Health, With<Core>>,
+    doomed: Query<(Entity, &Doomed, &Kind, &Transform)>,
+    mut alive: Query<(Entity, &Kind, &Transform, &mut Health), (With<Enemy>, Without<Doomed>)>,
+    core: Single<(&mut Health, &Transform), (With<Core>, Without<Enemy>)>,
     mut run: ResMut<Run>,
     mut feedback: ResMut<Feedback>,
 ) {
-    // Each kill event: where it happened and how many enemies it killed.
-    let mut kills = Vec::new();
-    for (entity, doom, transform) in &doomed {
+    let (mut core_health, core_transform) = core.into_inner();
+    let core_pos = core_transform.translation.xy();
+    // The partner, when both enemies died in the same hit. The earlier entity reports the pair.
+    let pair = |entity: Entity, partner: Entity| {
+        doomed
+            .get(partner)
+            .ok()
+            .filter(|(_, doom, ..)| matches!(doom, Doomed::Collision(back) if *back == entity))
+    };
+    let mut deaths: Vec<_> = doomed
+        .iter()
+        .map(|(entity, doom, kind, transform)| (entity, *doom, *kind, transform.translation.xy()))
+        .collect();
+    // Collision and wall kills grow the combo before any of this step's kills is scored.
+    let events = deaths
+        .iter()
+        .filter(|&&(entity, doom, ..)| match doom {
+            Doomed::Collision(partner) => entity < partner || pair(entity, partner).is_none(),
+            Doomed::Wall => true,
+            Doomed::CoreHit | Doomed::Blast => false,
+        })
+        .count();
+    if events > 0 {
+        run.combo += events as u32;
+        run.combo_timer.reset();
+    }
+    let mut next = 0;
+    while let Some(&(entity, doom, kind, pos)) = deaths.get(next) {
+        next += 1;
         commands.entity(entity).despawn();
-        let pos = transform.translation.xy();
-        match *doom {
-            Doomed::Collision(partner) if entity < partner => {
-                let partner_pos = doomed
-                    .get(partner)
-                    .map_or(pos, |(.., transform)| transform.translation.xy());
-                kills.push(((pos + partner_pos) / 2.0, 2));
-            }
-            Doomed::Collision(_) => {}
-            Doomed::Wall => kills.push((pos, 1)),
+        let def = kind.def();
+        match doom {
+            Doomed::Collision(partner) => match pair(entity, partner) {
+                Some((_, _, partner_kind, partner_transform)) => {
+                    if entity < partner {
+                        let mid = (pos + partner_transform.translation.xy()) / 2.0;
+                        let worth = def.worth + partner_kind.def().worth;
+                        credit(&mut run, &mut feedback, mid, 2, worth, "");
+                    }
+                }
+                None => credit(&mut run, &mut feedback, pos, 1, def.worth, ""),
+            },
+            Doomed::Wall => credit(&mut run, &mut feedback, pos, 1, def.worth, "벽"),
+            Doomed::Blast => credit(&mut run, &mut feedback, pos, 1, def.worth, "폭발"),
             Doomed::CoreHit => {
-                core.0 = core.0.saturating_sub(1);
-                feedback.0.push(FeedbackEvent::CoreHit);
+                core_health.0 = core_health.0.saturating_sub(def.core_damage);
+                feedback.0.push(FeedbackEvent::CoreHit {
+                    amount: def.core_damage,
+                    blast: false,
+                });
             }
         }
-    }
-    if kills.is_empty() {
-        return;
-    }
-    // Every kill event grows the combo before any of this step's kills is scored.
-    run.combo += kills.len() as u32;
-    run.combo_timer.reset();
-    for (pos, killed) in kills {
-        let score = KILL_SCORE * run.combo * killed;
-        run.kills += killed;
-        run.wave_kills += killed;
-        run.score += score;
-        feedback.0.push(FeedbackEvent::Kill {
-            pos: pos.clamp(-ARENA / 2.0, ARENA / 2.0),
-            score,
-            combo: run.combo,
+        let Some(blast) = def.blast else {
+            continue;
+        };
+        feedback.0.push(FeedbackEvent::Blast {
+            pos,
+            radius: blast.radius,
         });
+        for (victim, victim_kind, transform, mut health) in &mut alive {
+            let at = transform.translation.xy();
+            if health.0 == 0 || at.distance(pos) >= blast.radius + victim_kind.def().radius {
+                continue;
+            }
+            health.0 -= 1;
+            run.combo += 1;
+            run.combo_timer.reset();
+            if health.0 == 0 {
+                deaths.push((victim, Doomed::Blast, *victim_kind, at));
+            }
+        }
+        if pos.distance(core_pos) < blast.core_radius {
+            core_health.0 = core_health.0.saturating_sub(BLAST_CORE_DAMAGE);
+            feedback.0.push(FeedbackEvent::CoreHit {
+                amount: BLAST_CORE_DAMAGE,
+                blast: true,
+            });
+        }
     }
+}
+
+/// Scores one kill event at the current combo.
+fn credit(
+    run: &mut Run,
+    feedback: &mut Feedback,
+    pos: Vec2,
+    killed: u32,
+    worth: u32,
+    tag: &'static str,
+) {
+    let score = KILL_SCORE * run.combo * worth;
+    run.kills += killed;
+    run.wave_kills += killed;
+    run.score += score;
+    feedback.0.push(FeedbackEvent::Kill {
+        pos: pos.clamp(-ARENA / 2.0, ARENA / 2.0),
+        score,
+        combo: run.combo,
+        tag,
+    });
 }
 
 fn advance_phase(
@@ -587,7 +894,9 @@ fn advance_phase(
     if run.clear_timer > CLEAR_SECS {
         // Another fixed step can run before the phase changes, so clear only once.
         run.clear_timer = 0.0;
-        core.0 = (core.0 + 1).min(run.mods.core_max);
+        if run.clear_heals() {
+            core.0 = (core.0 + 1).min(run.mods.core_max);
+        }
         run.offered = MODS
             .choose_multiple(&mut rand::rng(), OFFERED_MODS)
             .collect();
@@ -704,5 +1013,66 @@ mod tests {
         assert!(gone);
         assert!(enemies(world).is_empty());
         assert_eq!(world.resource::<Run>().kills, 1);
+    }
+
+    #[test]
+    fn waves_bring_in_kinds_on_schedule() {
+        let mut rng = rand::rng();
+        let mut seen = Vec::new();
+        for wave in 1..=14 {
+            for _ in 0..50 {
+                let plan = WavePlan::new(wave, 0.0, &mut rng);
+                assert_eq!(plan.waiting(), 4 + 3 * (wave - 1));
+                for group in &plan.groups {
+                    let def = group.kind.def();
+                    assert!(def.from_wave <= wave, "{} in wave {wave}", def.name);
+                    assert!(wave > 1 || group.kind == Kind::Normal);
+                    if !seen.contains(&group.kind) {
+                        seen.push(group.kind);
+                    }
+                }
+            }
+        }
+        assert_eq!(seen.len(), Kind::ALL.len());
+    }
+
+    #[test]
+    fn dying_bomb_takes_its_neighbors_along() {
+        let mut app = gameplay_app();
+        let world = app.world_mut();
+        let bomb = world
+            .spawn(enemy(Kind::Bomb, vec2(300.0, 0.0), Vec2::ZERO))
+            .id();
+        let neighbors = [vec2(250.0, 0.0), vec2(350.0, 0.0)]
+            .map(|pos| world.spawn(enemy(Kind::Normal, pos, Vec2::ZERO)).id());
+        world.entity_mut(bomb).insert(Doomed::Blast);
+        simulate(&mut app, 1.0, |_| true);
+
+        let world = app.world_mut();
+        assert!(neighbors.iter().all(|&n| world.get_entity(n).is_err()));
+        // The bomb and both neighbors.
+        assert_eq!(world.resource::<Run>().kills, 3);
+        let core = world
+            .query_filtered::<&Health, With<Core>>()
+            .single(world)
+            .unwrap();
+        assert_eq!(core.0, CORE_HEALTH);
+    }
+
+    #[test]
+    fn boulder_survives_the_hit_that_kills_a_normal() {
+        let mut app = gameplay_app();
+        let world = app.world_mut();
+        let boulder = world
+            .spawn(enemy(Kind::Boulder, vec2(300.0, 0.0), Vec2::ZERO))
+            .id();
+        let normal = world
+            .spawn(enemy(Kind::Normal, vec2(275.0, 0.0), vec2(400.0, 0.0)))
+            .id();
+        simulate(&mut app, 1.0, |_| true);
+
+        let world = app.world();
+        assert!(world.get_entity(normal).is_err());
+        assert_eq!(world.get::<Health>(boulder).map(|health| health.0), Some(2));
     }
 }
