@@ -2,7 +2,7 @@
 
 use bevy::{input::common_conditions::input_just_pressed, prelude::*};
 
-use crate::{Pause, menus::Menu, screens::Screen};
+use crate::{Pause, game::sim::RunPhase, menus::Menu, screens::Screen};
 
 pub(super) fn plugin(app: &mut App) {
     // Toggle pause on key press.
@@ -11,6 +11,7 @@ pub(super) fn plugin(app: &mut App) {
         (
             (pause, spawn_pause_overlay, open_pause_menu).run_if(
                 in_state(Screen::Gameplay)
+                    .and_then(in_state(RunPhase::Playing))
                     .and_then(in_state(Menu::None))
                     .and_then(
                         input_just_pressed(KeyCode::KeyP)
